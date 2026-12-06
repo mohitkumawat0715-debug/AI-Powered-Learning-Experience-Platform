@@ -1,4 +1,4 @@
-# LearnPulse — Online Learning & Course Recommendation Platform
+# AI Powered Learning Experience Platform - LearnPulse
 
 An enterprise-grade, full-stack EdTech Learning Management System (LMS) with a dedicated Hybrid Machine Learning Recommender microservice, instant typo-tolerant course search, Redis-queued interaction tracking, interactive lesson/quiz player, and an Admin Analytics dashboard.
 
