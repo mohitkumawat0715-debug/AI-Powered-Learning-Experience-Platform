@@ -1,0 +1,375 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum Role {
+  STUDENT
+  INSTRUCTOR
+  ADMIN
+}
+
+enum CourseLevel {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum LessonContentType {
+  VIDEO
+  TEXT
+  PDF
+  QUIZ
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  COMPLETED
+}
+
+enum InteractionType {
+  VIEW
+  CLICK
+  WISHLIST
+  ENROLL
+  START_LESSON
+  COMPLETE_LESSON
+  COMPLETE
+  RATE
+  DISLIKE
+  SEARCH
+}
+
+// ============================================================================
+// CORE IDENTITY & CATALOG MODELS
+// ============================================================================
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(STUDENT)
+  avatarUrl    String?
+  bio          String?  @db.Text
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  coursesTaught  Course[]         @relation("InstructorCourses")
+  enrollments    Enrollment[]
+  lessonProgress LessonProgress[]
+  quizAttempts   QuizAttempt[]
+  ratings        Rating[]
+  skills         UserSkill[]
+  interactions   Interaction[]
+  wishlists      Wishlist[]
+  certificates   Certificate[]
+
+  @@index([role])
+  @@map("users")
+}
+
+model Category {
+  id   String @id @default(cuid())
+  name String @unique
+  slug String @unique
+
+  // Relations
+  courses Course[]
+
+  @@index([slug])
+  @@map("categories")
+}
+
+model Course {
+  id           String      @id @default(cuid())
+  title        String
+  slug         String      @unique
+  description  String      @db.Text
+  thumbnailUrl String?
+  price        Decimal     @default(0) @db.Decimal(10, 2)
+  level        CourseLevel @default(BEGINNER)
+  language     String      @default("en")
+  instructorId String
+  categoryId   String
+  isPublished  Boolean     @default(false)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  // Relations
+  instructor   User          @relation("InstructorCourses", fields: [instructorId], references: [id], onDelete: Cascade)
+  category     Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  lessons      Lesson[]
+  enrollments  Enrollment[]
+  ratings      Rating[]
+  skills       CourseSkill[]
+  interactions Interaction[]
+  wishlists    Wishlist[]
+  certificates Certificate[]
+
+  @@index([slug])
+  @@index([instructorId])
+  @@index([categoryId])
+  @@index([isPublished, level])
+  @@index([createdAt])
+  @@map("courses")
+}
+
+model Lesson {
+  id          String            @id @default(cuid())
+  courseId    String
+  title       String
+  contentType LessonContentType
+  videoUrl    String?
+  content     String?           @db.Text
+  duration    Int               @default(0) // Duration in seconds
+  order       Int
+  isPreview   Boolean           @default(false)
+
+  // Relations
+  course       Course           @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  progress     LessonProgress[]
+  quiz         Quiz?
+  interactions Interaction[]
+
+  @@unique([courseId, order])
+  @@index([courseId])
+  @@map("lessons")
+}
+
+// ============================================================================
+// ENROLLMENT, PROGRESS & ASSESSMENT MODELS
+// ============================================================================
+
+model Enrollment {
+  id         String           @id @default(cuid())
+  userId     String
+  courseId   String
+  enrolledAt DateTime         @default(now())
+  status     EnrollmentStatus @default(ACTIVE)
+
+  // Relations
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course         Course           @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lessonProgress LessonProgress[]
+
+  @@unique([userId, courseId])
+  @@index([userId])
+  @@index([courseId])
+  @@index([status])
+  @@map("enrollments")
+}
+
+model LessonProgress {
+  id             String    @id @default(cuid())
+  userId         String
+  lessonId       String
+  enrollmentId   String
+  isCompleted    Boolean   @default(false)
+  watchedSeconds Int       @default(0)
+  completedAt    DateTime?
+
+  // Relations
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson     Lesson     @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, lessonId])
+  @@index([userId])
+  @@index([lessonId])
+  @@index([enrollmentId])
+  @@map("lesson_progress")
+}
+
+model Quiz {
+  id       String @id @default(cuid())
+  lessonId String @unique
+  title    String
+
+  // Relations
+  lesson    Lesson         @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  questions QuizQuestion[]
+  attempts  QuizAttempt[]
+
+  @@index([lessonId])
+  @@map("quizzes")
+}
+
+model QuizQuestion {
+  id                 String  @id @default(cuid())
+  quizId             String
+  questionText       String  @db.Text
+  options            Json // Array of option strings, e.g. ["Option A", "Option B", ...]
+  correctOptionIndex Int
+  explanation        String? @db.Text
+
+  // Relations
+  quiz Quiz @relation(fields: [quizId], references: [id], onDelete: Cascade)
+
+  @@index([quizId])
+  @@map("quiz_questions")
+}
+
+model QuizAttempt {
+  id             String   @id @default(cuid())
+  userId         String
+  quizId         String
+  score          Int
+  totalQuestions Int
+  attemptedAt    DateTime @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quiz Quiz @relation(fields: [quizId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([quizId])
+  @@index([userId, quizId])
+  @@map("quiz_attempts")
+}
+
+// ============================================================================
+// RATINGS, WISHLIST & CERTIFICATES
+// ============================================================================
+
+model Rating {
+  id         String   @id @default(cuid())
+  userId     String
+  courseId   String
+  rating     Int // Validated 1-5 at application layer
+  reviewText String?  @db.Text
+  createdAt  DateTime @default(now())
+
+  // Relations
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, courseId])
+  @@index([userId])
+  @@index([courseId])
+  @@index([rating])
+  @@map("ratings")
+}
+
+model Wishlist {
+  id       String @id @default(cuid())
+  userId   String
+  courseId String
+
+  // Relations
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, courseId])
+  @@index([userId])
+  @@index([courseId])
+  @@map("wishlists")
+}
+
+model Certificate {
+  id             String   @id @default(cuid())
+  userId         String
+  courseId       String
+  certificateUrl String
+  issuedAt       DateTime @default(now())
+
+  // Relations
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, courseId])
+  @@index([userId])
+  @@index([courseId])
+  @@map("certificates")
+}
+
+// ============================================================================
+// SKILLS & RECOMMENDER SIGNAL MODELS
+// ============================================================================
+
+model Skill {
+  id   String @id @default(cuid())
+  name String @unique
+  slug String @unique
+
+  // Relations
+  courseSkills CourseSkill[]
+  userSkills   UserSkill[]
+
+  @@index([slug])
+  @@map("skills")
+}
+
+model CourseSkill {
+  id       String @id @default(cuid())
+  courseId String
+  skillId  String
+
+  // Relations
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  skill  Skill  @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, skillId])
+  @@index([courseId])
+  @@index([skillId])
+  @@map("course_skills")
+}
+
+model UserSkill {
+  id      String @id @default(cuid())
+  userId  String
+  skillId String
+  level   Int    @default(0) // Proficiency level 0-100
+
+  // Relations
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, skillId])
+  @@index([userId])
+  @@index([skillId])
+  @@map("user_skills")
+}
+
+model Interaction {
+  id        String          @id @default(cuid())
+  userId    String
+  courseId  String? // Optional for SEARCH interactions without a single target course
+  lessonId  String?
+  type      InteractionType
+  metadata  Json?
+  createdAt DateTime        @default(now())
+
+  // Relations
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course? @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lesson Lesson? @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([courseId])
+  @@index([lessonId])
+  @@index([type])
+  @@index([userId, type, createdAt])
+  @@index([courseId, type])
+  @@map("interactions")
+}
+
+model SyncLog {
+  id        String   @id @default(cuid())
+  type      String
+  count     Int
+  status    String
+  createdAt DateTime @default(now())
+
+  @@index([type, createdAt])
+  @@map("sync_logs")
+}

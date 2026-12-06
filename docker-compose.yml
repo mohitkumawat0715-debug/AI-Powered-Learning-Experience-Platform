@@ -1,0 +1,179 @@
+services:
+  # ---------------------------------------------------------------------------
+  # 1. PostgreSQL Database (5432)
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: lms-postgres
+    restart: unless-stopped
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lms_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lms_password}
+      POSTGRES_DB: ${POSTGRES_DB:-lms_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lms_user} -d ${POSTGRES_DB:-lms_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lms_net
+
+  # ---------------------------------------------------------------------------
+  # 2. Redis (6379) — Cache, Rate Limiting & Interactions Queue
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: lms-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    command: >
+      redis-server
+      --appendonly yes
+      --requirepass ${REDIS_PASSWORD:-redis_dev_password}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis_dev_password}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lms_net
+
+  # ---------------------------------------------------------------------------
+  # 3. Meilisearch (7700) — Full-Text Course Search
+  # ---------------------------------------------------------------------------
+  meilisearch:
+    image: getmeili/meilisearch:v1.11
+    container_name: lms-meilisearch
+    restart: unless-stopped
+    ports:
+      - "${MEILISEARCH_PORT:-7700}:7700"
+    environment:
+      MEILI_ENV: ${MEILI_ENV:-development}
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-meili_dev_master_key_change_me}
+      MEILI_NO_ANALYTICS: "true"
+    volumes:
+      - meili_data:/meili_data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7700/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lms_net
+
+  # ---------------------------------------------------------------------------
+  # 4. Recommender Microservice (FastAPI - 8000)
+  # ---------------------------------------------------------------------------
+  recommender:
+    build:
+      context: ./services/recommender
+      dockerfile: Dockerfile
+    container_name: lms-recommender
+    restart: unless-stopped
+    ports:
+      - "${RECOMMENDER_PORT:-8000}:8000"
+    environment:
+      APP_ENV: ${NODE_ENV:-production}
+      PORT: 8000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-lms_user}:${POSTGRES_PASSWORD:-lms_password}@postgres:5432/${POSTGRES_DB:-lms_db}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_dev_password}@redis:6379/0
+      CORS_ORIGINS: ${RECOMMENDER_CORS_ORIGINS:-http://localhost:4000,http://api:4000,http://localhost:3000}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-internal_dev_secret_key}
+      REFRESH_INTERVAL_MINUTES: ${REFRESH_INTERVAL_MINUTES:-30}
+      HYBRID_CF_WEIGHT: ${HYBRID_CF_WEIGHT:-0.4}
+      HYBRID_CB_WEIGHT: ${HYBRID_CB_WEIGHT:-0.4}
+      HYBRID_POP_WEIGHT: ${HYBRID_POP_WEIGHT:-0.2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lms_net
+
+  # ---------------------------------------------------------------------------
+  # 5. Core LMS Backend API (NestJS + Prisma - 4000)
+  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: lms-api
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-4000}:4000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-lms_user}:${POSTGRES_PASSWORD:-lms_password}@postgres:5432/${POSTGRES_DB:-lms_db}?schema=public
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_dev_password}@redis:6379/0
+      MEILISEARCH_HOST: http://meilisearch:7700
+      MEILISEARCH_API_KEY: ${MEILI_MASTER_KEY:-meili_dev_master_key_change_me}
+      RECOMMENDER_URL: http://recommender:8000
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-internal_dev_secret_key}
+      JWT_SECRET: ${JWT_SECRET:-change_me_access_jwt_secret_min_32_characters}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change_me_refresh_jwt_secret_min_32_characters}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      meilisearch:
+        condition: service_healthy
+      recommender:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lms_net
+
+  # ---------------------------------------------------------------------------
+  # 6. Web Frontend (Next.js App Router - 3000)
+  # ---------------------------------------------------------------------------
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+        NEXT_PUBLIC_RECOMMENDER_URL: ${NEXT_PUBLIC_RECOMMENDER_URL:-http://localhost:8000}
+    container_name: lms-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+      NEXT_PUBLIC_RECOMMENDER_URL: ${NEXT_PUBLIC_RECOMMENDER_URL:-http://localhost:8000}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - lms_net
+
+volumes:
+  postgres_data:
+  redis_data:
+  meili_data:
+
+networks:
+  lms_net:
+    driver: bridge
